@@ -50,8 +50,10 @@ class _SchedulePageState extends State<SchedulePage> {
 
   Future<List<Map<String, dynamic>>> _fetchAppointmentsForMonth(DateTime month) async {
     if (widget.doctorBigId == null) return [];
+    
+    // Correct Range: Start of this month to Start of NEXT month
     final firstDay = DateTime(month.year, month.month, 1);
-    final lastDay = DateTime(month.year, month.month + 1, 0);
+    final nextMonth = DateTime(month.year, month.month + 1, 1);
 
     try {
       final data = await supabase
@@ -59,21 +61,30 @@ class _SchedulePageState extends State<SchedulePage> {
           .select('*, profiles(*)')
           .eq('doctor_id', widget.doctorBigId!)
           .gte('appointment_date', firstDay.toIso8601String())
-          .lte('appointment_date', lastDay.toIso8601String());
+          .lt('appointment_date', nextMonth.toIso8601String()); // Use LT next month to cover full last day
 
       final appointments = (data as List).cast<Map<String, dynamic>>();
       _appointmentsCache = _groupAppointmentsByDay(appointments);
       if (mounted) setState(() {});
       return appointments;
-    } catch (e) { return []; }
+    } catch (e) {
+      print("Error fetching schedule: $e");
+      return []; 
+    }
   }
 
   Map<String, List<Map<String, dynamic>>> _groupAppointmentsByDay(List<Map<String, dynamic>> appointments) {
     Map<String, List<Map<String, dynamic>>> map = {};
     for (var app in appointments) {
-      final day = app['appointment_date'];
-      if (map[day] == null) map[day] = [];
-      map[day]!.add(app);
+      // Parse the ISO date string to get YYYY-MM-DD key
+      final dateStr = app['appointment_date'];
+      if (dateStr != null) {
+        final date = DateTime.parse(dateStr);
+        final dayKey = DateFormat('yyyy-MM-dd').format(date);
+        
+        if (map[dayKey] == null) map[dayKey] = [];
+        map[dayKey]!.add(app);
+      }
     }
     return map;
   }
@@ -240,7 +251,7 @@ class _SchedulePageState extends State<SchedulePage> {
             await Navigator.of(context).push(
               MaterialPageRoute(builder: (context) => AppointmentDetailsPage(appointment: appointment)),
             );
-            setState(() {}); // Refresh
+            setState(() {}); // Refresh state after returning
           },
         ).animate().fadeIn(delay: (index * 50).ms).slideX(begin: 0.1);
       },

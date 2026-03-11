@@ -15,6 +15,8 @@ dependencies:
   
   # === ALL REQUIRED PACKAGES ===
   supabase_flutter: ^2.5.8
+  pdf: ^3.10.4
+  printing: ^5.11.1
   google_fonts: ^6.2.1
   intl: ^0.20.2 
   flutter_animate: ^4.5.0 # For animations
@@ -26,6 +28,7 @@ dependencies:
   # --- NEW PACKAGES FOR FILE UPLOADS ---
   file_picker: ^8.0.6
   open_filex: ^4.4.0
+  qr_flutter: ^4.1.0  # <--- ADD THIS
   path_provider: ^2.1.3
   # ===================================
   

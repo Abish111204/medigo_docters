@@ -109,7 +109,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       themeProvider.setThemeMode(value ? ThemeMode.dark : ThemeMode.light);
                       _updateTheme(value);
                     },
-                    activeColor: theme.primaryColor,
+                    activeThumbColor: theme.primaryColor,
                   ),
                 ),
                 const Divider(height: 1, indent: 16, endIndent: 16),

@@ -1,12 +1,13 @@
-// lib/pages/appointment_details_page.dart
-
 import 'dart:io';
+import 'dart:typed_data'; // Required for Web Bytes
+import 'package:flutter/foundation.dart'; // Required for kIsWeb
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:intl/intl.dart';
 import 'package:medigo_doctor/l10n/generated/app_localizations.dart';
-import 'package:medigo_doctor/main.dart'; // For supabase
+import 'package:medigo_doctor/main.dart';
+import 'package:medigo_doctor/pages/prescription_page.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -32,6 +33,7 @@ class _AppointmentDetailsPageState extends State<AppointmentDetailsPage> {
   String _doctorName = 'Doctor';
   String? _patientPhoneNumber;
   late String _currentStatus;
+  late String _sharedFolderName;
 
   @override
   void initState() {
@@ -39,16 +41,16 @@ class _AppointmentDetailsPageState extends State<AppointmentDetailsPage> {
 
     final profileData = widget.appointment['profiles'];
     if (profileData is Map<String, dynamic>) {
-      if (profileData['id'] != null) {
-        _patientId = profileData['id'];
-      }
-      if (profileData['phone_number'] != null) {
-        _patientPhoneNumber = profileData['phone_number'].toString();
-      }
+      _patientId = profileData['id'];
+      _patientPhoneNumber = profileData['phone_number']?.toString();
     }
 
     _doctorId = supabase.auth.currentUser?.id;
     _currentStatus = widget.appointment['status'] ?? 'Upcoming';
+    
+    // Get the folder name decided by the user at booking time
+    // If none exists, default to 'Prescriptions' to avoid errors
+    _sharedFolderName = widget.appointment['shared_patient_folder'] ?? 'Prescriptions';
 
     _reportsFuture = _fetchMedicalReports();
     _fetchDoctorName();
@@ -57,389 +59,254 @@ class _AppointmentDetailsPageState extends State<AppointmentDetailsPage> {
   Future<void> _fetchDoctorName() async {
     if (_doctorId == null) return;
     try {
-      final data = await supabase
-          .from('doctors')
-          .select('name')
-          .eq('user_id', _doctorId!)
-          .single();
-
-      if (mounted && data['name'] != null) {
-        setState(() {
-          _doctorName = data['name'];
-        });
+      final data = await supabase.from('doctors').select('name').eq('user_id', _doctorId!).maybeSingle();
+      if (mounted && data != null) {
+        setState(() => _doctorName = data['name'] ?? 'Doctor');
       }
-    } catch (e) {
-      print("Error fetching doctor's name: $e");
-    }
-  }
-
-  Future<void> _makePhoneCall(String phoneNumber) async {
-    final Uri launchUri = Uri(
-      scheme: 'tel',
-      path: phoneNumber,
-    );
-    try {
-      if (await canLaunchUrl(launchUri)) {
-        await launchUrl(launchUri);
-      } else {
-        throw 'Could not launch $launchUri';
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text('Error calling: $e'), backgroundColor: Colors.red),
-        );
-      }
-    }
+    } catch (e) { /* ignore */ }
   }
 
   Future<List<Map<String, dynamic>>> _fetchMedicalReports() async {
-    if (_patientId == null) {
-      return [];
-    }
+    if (_patientId == null) return [];
 
     try {
-      final doctorUploadsFuture = supabase
-          .from('patient_medical_reports')
-          .select()
-          .eq('patient_id', _patientId!)
-          .order('uploaded_at', ascending: false);
-
-      final patientUploadsFuture = supabase
+      // 1. Fetch ALL records for this patient from the shared database
+      final patientQuery = await supabase
           .from('medical_records')
           .select()
           .eq('user_id', _patientId!)
+          .eq('patient_name', _sharedFolderName) // <--- STRICT FILTER: Only show this folder
           .order('created_at', ascending: false);
-
-      final List<dynamic> results = await Future.wait([
-        doctorUploadsFuture,
-        patientUploadsFuture,
-      ]);
-
-      final List<Map<String, dynamic>> doctorReports =
-          (results[0] as List).cast<Map<String, dynamic>>();
-
-      final List<Map<String, dynamic>> patientReports =
-          (results[1] as List).cast<Map<String, dynamic>>();
 
       final List<Map<String, dynamic>> allReports = [];
 
-      for (var report in doctorReports) {
+      for (var item in patientQuery) {
         allReports.add({
-          'title': report['report_title'] ?? 'Untitled',
-          'date': report['uploaded_at'],
-          'path': report['file_url'],
-          'bucket': 'medical_reports',
-          'uploaded_by': 'Doctor',
-        });
-      }
-
-      for (var report in patientReports) {
-        allReports.add({
-          'title': report['description'] ?? report['file_name'] ?? 'Untitled',
-          'date': report['created_at'],
-          'path': report['file_path'],
+          'title': item['description'] ?? item['file_name'] ?? 'Untitled',
+          'date': item['created_at'],
+          'path': item['file_path'],
           'bucket': 'medical_records',
-          'uploaded_by': 'Patient',
+          'uploaded_by': item['description'].toString().contains('Doctor') ? 'Doctor' : 'Patient',
         });
       }
-
-      allReports.sort((a, b) =>
-          DateTime.parse(b['date']).compareTo(DateTime.parse(a['date'])));
 
       return allReports;
     } catch (e) {
-      print('Error fetching combined reports: $e');
+      print("Error fetching reports: $e");
       return [];
     }
   }
 
   Future<void> _updateAppointmentStatus(String newStatus) async {
     try {
-      await supabase
-          .from('appointments')
-          .update({'status': newStatus})
-          .eq('id', widget.appointment['id']);
-
+      await supabase.from('appointments').update({'status': newStatus}).eq('id', widget.appointment['id']);
       if (mounted) {
-        setState(() {
-          _currentStatus = newStatus;
-        });
-
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Appointment marked as $newStatus'),
-          backgroundColor: Colors.green,
-        ));
-
+        setState(() => _currentStatus = newStatus);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Marked as $newStatus'), backgroundColor: Colors.green));
         Navigator.of(context).pop(true);
       }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Error updating status: $e'),
-          backgroundColor: Colors.red,
-        ));
-      }
-    }
+    } catch (e) { /* handle error */ }
   }
 
   Future<void> _uploadReport() async {
-    if (_patientId == null || _doctorId == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Error: Patient or Doctor ID is missing.')));
-      return;
-    }
-
-    setState(() {
-      _isUploading = true;
-    });
+    if (_patientId == null || _doctorId == null) return;
+    setState(() => _isUploading = true);
 
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['pdf', 'png', 'jpg', 'jpeg'],
+        withData: true, 
       );
 
-      if (result == null || result.files.single.path == null) {
-        setState(() {
-          _isUploading = false;
-        });
+      if (result == null) {
+        setState(() => _isUploading = false);
         return;
       }
 
-      final file = File(result.files.single.path!);
       final fileName = result.files.single.name;
+      final filePath = '$_patientId/${DateTime.now().millisecondsSinceEpoch}_$fileName';
+      
+      final ext = result.files.single.extension?.toLowerCase();
+      String contentType = 'application/octet-stream';
+      if (ext == 'pdf') contentType = 'application/pdf';
+      else if (['jpg', 'jpeg'].contains(ext)) contentType = 'image/jpeg';
+      else if (ext == 'png') contentType = 'image/png';
 
-      final extension = result.files.first.extension?.toLowerCase() ?? 'bin';
-      const mimeTypes = {
-        'jpg': 'image/jpeg',
-        'jpeg': 'image/jpeg',
-        'png': 'image/png',
-        'pdf': 'application/pdf',
-      };
-      final contentType = mimeTypes[extension] ?? 'application/octet-stream';
+      if (kIsWeb) {
+        await supabase.storage.from('medical_records').uploadBinary(filePath, result.files.single.bytes!, fileOptions: FileOptions(contentType: contentType));
+      } else {
+        await supabase.storage.from('medical_records').upload(filePath, File(result.files.single.path!), fileOptions: FileOptions(contentType: contentType));
+      }
 
-      final filePath =
-          '$_patientId/${DateTime.now().millisecondsSinceEpoch}_$fileName';
+      // --- LOGIC: Determine Correct Folder Name ---
+      String folderName = widget.appointment['shared_patient_folder'] ?? '';
+      if (folderName.isEmpty) {
+         final p = widget.appointment['profiles'];
+         if (p != null) {
+           folderName = "${p['first_name'] ?? ''} ${p['last_name'] ?? ''}".trim();
+         }
+         if (folderName.isEmpty) folderName = "Medical Records";
+      }
 
-      await supabase.storage.from('medical_reports').upload(
-            filePath,
-            file,
-            fileOptions: FileOptions(contentType: contentType),
-          );
+      await supabase.from('medical_records').insert({
+        'user_id': _patientId,
+        'file_name': fileName,
+        'file_path': filePath,
+        'description': 'Uploaded by Dr. $_doctorName',
+        'patient_name': folderName, // <--- Uses Shared Folder or Patient Name
+      });
 
       await supabase.from('patient_medical_reports').insert({
         'patient_id': _patientId,
         'appointment_id': widget.appointment['id'],
         'report_title': fileName,
         'file_url': filePath,
-        'doctor_id': _doctorId, // <-- *** THIS IS THE FIX ***
-      });
-
-      try {
-        await supabase.functions.invoke(
-          'copy-to-patient-records',
-          body: {
-            'source_path': filePath,
-            'patient_id': _patientId,
-            'file_name': fileName,
-            'description': 'Uploaded by $_doctorName',
-          },
-        );
-      } catch (e) {
-        print('Could not copy file to patient records: $e');
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('Warning: Failed to copy to patient records. $e'),
-            backgroundColor: Colors.orange,
-          ));
-        }
-      }
-
-      setState(() {
-        _reportsFuture = _fetchMedicalReports();
-        _isUploading = false;
+        'doctor_id': _doctorId,
       });
 
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('$fileName uploaded successfully.'),
-            backgroundColor: Colors.green));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Uploaded successfully!'), backgroundColor: Colors.green));
+        setState(() {
+          _reportsFuture = _fetchMedicalReports();
+          _isUploading = false;
+        });
       }
     } catch (e) {
-      setState(() {
-        _isUploading = false;
-      });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            // Show the actual error message from Supabase
-            content: Text('Error uploading report: $e'),
-            backgroundColor: Colors.red));
-      }
+      if (mounted) setState(() => _isUploading = false);
     }
   }
 
   Future<void> _openReport(String bucket, String filePath, String title) async {
     try {
-      final bytes = await supabase.storage.from(bucket).download(filePath);
+      if (kIsWeb) {
+        final url = supabase.storage.from(bucket).getPublicUrl(filePath);
+        if (await canLaunchUrl(Uri.parse(url))) {
+          await launchUrl(Uri.parse(url));
+        }
+        return;
+      }
 
+      final bytes = await supabase.storage.from(bucket).download(filePath);
       final dir = await getApplicationDocumentsDirectory();
       final file = File('${dir.path}/$title');
       await file.writeAsBytes(bytes);
-
-      final result = await OpenFilex.open(file.path);
-      if (result.type != ResultType.done) {
-        throw Exception('Could not open file: ${result.message}');
-      }
+      await OpenFilex.open(file.path);
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text('Error opening file: $e'),
-            backgroundColor: Colors.red));
-      }
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not open file')));
     }
+  }
+
+  Future<void> _makePhoneCall(String phoneNumber) async {
+    final Uri launchUri = Uri(scheme: 'tel', path: phoneNumber);
+    if (await canLaunchUrl(launchUri)) await launchUrl(launchUri);
   }
 
   @override
   Widget build(BuildContext context) {
     final translations = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
-
-    final patientName =
-        (widget.appointment['patient_name'] ?? 'No Name').toString();
-    final age = (widget.appointment['patient_age'] ?? '...').toString();
-    final gender = (widget.appointment['patient_gender'] ?? '...').toString();
+    final patientName = (widget.appointment['patient_name'] ?? 'No Name').toString();
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(patientName),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () {
-            Navigator.of(context).pop(false);
-          },
-        ),
-      ),
+      appBar: AppBar(title: Text(patientName)),
       body: ListView(
         padding: const EdgeInsets.all(16.0),
         children: [
+          // Patient Info
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16.0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    translations.patientDetails,
-                    style: theme.textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.bold,
-                        color: theme.colorScheme.primary),
-                  ),
+                  Text(translations.patientDetails, style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold, color: theme.colorScheme.primary)),
                   const SizedBox(height: 12),
-                  _buildDetailRow(context, Icons.person_outline,
-                      translations.name, patientName),
-                  _buildDetailRow(
-                      context, Icons.cake_outlined, translations.age, age),
-                  _buildDetailRow(
-                      context, Icons.wc_outlined, translations.gender, gender),
-                  if (_patientPhoneNumber != null)
-                    _buildPhoneRow(context, _patientPhoneNumber!)
-                  else
-                    _buildDetailRow(context, Icons.phone_disabled,
-                        translations.phone, 'Not provided'),
+                  Text("Name: $patientName"),
+                  Text("Age: ${widget.appointment['patient_age'] ?? 'N/A'}"),
+                  Text("Gender: ${widget.appointment['patient_gender'] ?? 'N/A'}"),
+                  Row(
+                    children: [
+                      Text("Phone: ${_patientPhoneNumber ?? 'N/A'}"),
+                      if (_patientPhoneNumber != null)
+                        IconButton(
+                          icon: const Icon(Icons.call, color: Colors.green, size: 20), 
+                          onPressed: () => _makePhoneCall(_patientPhoneNumber!)
+                        )
+                    ],
+                  ),
+                  const Divider(),
+                  Row(
+                    children: [
+                      const Icon(Icons.folder_shared, color: Colors.blue, size: 20),
+                      const SizedBox(width: 8),
+                      Text(
+                        "Viewing Folder: $_sharedFolderName",
+                        style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.blue),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
-          ).animate().fadeIn().slideY(begin: 0.1, end: 0),
-          const SizedBox(height: 24),
-          Text(
-            translations.appointmentStatus,
-            style: theme.textTheme.titleLarge
-                ?.copyWith(fontWeight: FontWeight.bold),
           ),
-          const SizedBox(height: 8),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      icon: const Icon(Icons.check_circle_outline),
-                      label: Text(translations.statusCompleted),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _currentStatus == 'Completed'
-                            ? Colors.grey
-                            : theme.colorScheme.secondary, // Use Teal
-                        foregroundColor: _currentStatus == 'Completed'
-                            ? Colors.white
-                            : theme.colorScheme.onSecondary,
-                      ),
-                      onPressed: _currentStatus == 'Completed'
-                          ? null
-                          : () => _updateAppointmentStatus('Completed'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      icon: const Icon(Icons.cancel_outlined),
-                      label: Text(translations.statusMissed),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _currentStatus == 'Missed'
-                            ? Colors.grey
-                            : theme.colorScheme.error, // Use Red
-                        foregroundColor: theme.colorScheme.onError,
-                      ),
-                      onPressed: _currentStatus == 'Missed'
-                          ? null
-                          : () => _updateAppointmentStatus('Missed'),
-                    ),
-                  ),
-                ],
+
+          const SizedBox(height: 16),
+
+          // Actions
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  icon: const Icon(Icons.check_circle_outline),
+                  label: const Text("Complete"),
+                  style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white),
+                  onPressed: _currentStatus == 'Completed' ? null : () => _updateAppointmentStatus('Completed'),
+                ),
               ),
-            ),
-          ).animate().fadeIn(delay: 100.ms).slideY(begin: 0.1, end: 0),
+              const SizedBox(width: 12),
+              Expanded(
+                child: ElevatedButton.icon(
+                  icon: const Icon(Icons.receipt_long),
+                  label: const Text("Prescribe"),
+                  style: ElevatedButton.styleFrom(backgroundColor: theme.primaryColor, foregroundColor: Colors.white),
+                  onPressed: () {
+                    Navigator.push(context, MaterialPageRoute(builder: (context) => PrescriptionPage(appointment: widget.appointment)));
+                  },
+                ),
+              ),
+            ],
+          ),
+
           const SizedBox(height: 24),
+
+          // Reports List
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                translations.medicalReports,
-                style: theme.textTheme.titleLarge
-                    ?.copyWith(fontWeight: FontWeight.bold),
-              ),
+              Text(translations.medicalReports, style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
               _isUploading
-                  ? const SizedBox(
-                      width: 24,
-                      height: 24,
-                      child: CircularProgressIndicator(strokeWidth: 2))
-                  : IconButton(
-                      icon: Icon(Icons.upload_file_outlined,
-                          color: theme.colorScheme.secondary), // Use Teal
-                      tooltip: translations.uploadNewReport,
-                      onPressed: _uploadReport,
-                    ),
+                  ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                  : IconButton(icon: Icon(Icons.upload_file, color: theme.primaryColor), onPressed: _uploadReport),
             ],
           ),
-          const SizedBox(height: 8),
+          
           FutureBuilder<List<Map<String, dynamic>>>(
             future: _reportsFuture,
             builder: (context, snapshot) {
-              if (snapshot.connectionState == ConnectionState.waiting) {
-                return const Center(child: CircularProgressIndicator());
-              }
-              if (snapshot.hasError) {
-                return Center(child: Text('Error: ${snapshot.error}'));
-              }
-              final reports = snapshot.data!;
+              if (snapshot.connectionState == ConnectionState.waiting) return const Center(child: CircularProgressIndicator());
+              final reports = snapshot.data ?? [];
+              
               if (reports.isEmpty) {
-                return const Center(
-                  child: Padding(
-                    padding: EdgeInsets.all(16.0),
-                    child: Text('No medical reports found for this patient.'),
+                return Container(
+                  padding: const EdgeInsets.all(32),
+                  alignment: Alignment.center,
+                  child: Column(
+                    children: [
+                      Icon(Icons.folder_open, size: 48, color: Colors.grey.shade300),
+                      const SizedBox(height: 8),
+                      Text("No records in '$_sharedFolderName'.", style: TextStyle(color: Colors.grey.shade600)),
+                    ],
                   ),
                 );
               }
@@ -450,104 +317,27 @@ class _AppointmentDetailsPageState extends State<AppointmentDetailsPage> {
                 itemCount: reports.length,
                 itemBuilder: (context, index) {
                   final report = reports[index];
-                  final title = report['title'];
-                  final date = DateFormat.yMMMd()
-                      .format(DateTime.parse(report['date']));
-                  final bucket = report['bucket'];
-                  final path = report['path'];
-                  final uploadedBy =
-                      report['uploaded_by']; // 'Doctor' or 'Patient'
-
+                  final isDoctorUpload = report['uploaded_by'] == 'Doctor';
                   return Card(
-                    margin: const EdgeInsets.only(bottom: 8),
                     child: ListTile(
-                      leading: Icon(
-                        uploadedBy == 'Doctor'
-                            ? Icons.medical_services_outlined
-                            : Icons.person_outline,
+                      leading: CircleAvatar(
+                        backgroundColor: isDoctorUpload ? Colors.blue.shade50 : Colors.orange.shade50,
+                        child: Icon(
+                          isDoctorUpload ? Icons.medical_services : Icons.person,
+                          color: isDoctorUpload ? Colors.blue : Colors.orange,
+                          size: 20,
+                        ),
                       ),
-                      title: Text(title,
-                          style:
-                              const TextStyle(fontWeight: FontWeight.bold)),
-                      subtitle: Text('Uploaded by $uploadedBy on $date'),
-                      trailing: const Icon(Icons.download_for_offline_outlined,
-                          color: Colors.grey),
-                      onTap: () => _openReport(bucket, path, title),
+                      title: Text(report['title'], style: const TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: Text("${report['uploaded_by']} • ${DateFormat('MM/dd').format(DateTime.parse(report['date']))}"),
+                      trailing: const Icon(Icons.open_in_new, color: Colors.grey),
+                      onTap: () => _openReport(report['bucket'], report['path'], report['title']),
                     ),
-                  ).animate().fadeIn(delay: (index * 50).ms).slideX(begin: 0.1);
+                  ).animate().fadeIn();
                 },
               );
             },
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildDetailRow(
-      BuildContext context, IconData icon, String label, String value) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8.0),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // --- THIS IS THE CORRECTED LINE ---
-          Icon(icon, size: 20, color: theme.colorScheme.primary),
-          // --- END OF FIX ---
-          const SizedBox(width: 16),
-          Text(
-            '$label: ',
-            style: theme.textTheme.bodyLarge?.copyWith(
-              color: theme.textTheme.bodySmall?.color?.withOpacity(0.7),
-            ),
-          ),
-          const Spacer(),
-          Expanded(
-            child: Text(
-              value,
-              style:
-                  theme.textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.bold),
-              textAlign: TextAlign.end,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPhoneRow(BuildContext context, String phoneNumber) {
-    final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8.0),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.phone_outlined, size: 20, color: theme.colorScheme.primary),
-          const SizedBox(width: 16),
-          Text(
-            '${AppLocalizations.of(context)!.phone}: ',
-            style: theme.textTheme.bodyLarge?.copyWith(
-              color: theme.textTheme.bodySmall?.color?.withOpacity(0.7),
-            ),
-          ),
-          const Spacer(),
-          Text(
-            phoneNumber,
-            style:
-                theme.textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.bold),
-            textAlign: TextAlign.end,
-          ),
-          Padding(
-            padding: const EdgeInsets.only(left: 8.0),
-            child: IconButton(
-              icon: Icon(Icons.call, color: theme.colorScheme.secondary),
-              onPressed: () => _makePhoneCall(phoneNumber),
-              tooltip: 'Call patient',
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(),
-            ),
-          )
         ],
       ),
     );

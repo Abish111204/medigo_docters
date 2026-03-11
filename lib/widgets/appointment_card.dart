@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:medigo_doctor/l10n/generated/app_localizations.dart';
 
 class AppointmentCard extends StatelessWidget {
   final Map<String, dynamic> appointment;

@@ -146,7 +146,7 @@ class _MainScreenState extends State<MainScreen> {
               onPressed: () async {
                 final result = await Navigator.of(context).push(
                   // --- FIXED: Removed 'const' keyword ---
-                  MaterialPageRoute(builder: (context) => ProfilePage()),
+                  MaterialPageRoute(builder: (context) => const ProfilePage()),
                 );
                 if (result == true) {
                   setState(() {

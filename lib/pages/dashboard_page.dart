@@ -16,7 +16,6 @@ class DashboardPage extends StatefulWidget {
 
 class _DashboardPageState extends State<DashboardPage> {
   late Future<List<Map<String, dynamic>>> _todayAppointmentsFuture;
-  final String _today = DateFormat('yyyy-MM-dd').format(DateTime.now());
 
   @override
   void initState() {
@@ -40,14 +39,25 @@ class _DashboardPageState extends State<DashboardPage> {
 
   Future<List<Map<String, dynamic>>> _fetchTodayAppointments(int doctorId) async {
     try {
+      // Calculate the start and end of today to handle Timestamp comparisons correctly
+      final now = DateTime.now();
+      final startOfDay = DateTime(now.year, now.month, now.day);
+      final endOfDay = startOfDay.add(const Duration(days: 1));
+
       final data = await supabase
           .from('appointments')
           .select('*, profiles(*)')
           .eq('doctor_id', doctorId)
-          .eq('appointment_date', _today)
+          // Use Range Query instead of simple equality
+          .gte('appointment_date', startOfDay.toIso8601String())
+          .lt('appointment_date', endOfDay.toIso8601String())
           .order('appointment_time', ascending: true);
+          
       return (data as List).cast<Map<String, dynamic>>();
-    } catch (e) { return []; }
+    } catch (e) {
+      print("Error fetching appointments: $e");
+      return []; 
+    }
   }
 
   void _refreshAppointments() {

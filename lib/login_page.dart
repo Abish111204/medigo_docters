@@ -63,8 +63,9 @@ class _LoginPageState extends State<LoginPage> {
             
             final localeProvider = Provider.of<LocaleProvider>(context, listen: false);
             final savedLang = profileData['language'] ?? 'English';
-            if (savedLang == 'Malayalam') localeProvider.setLocale(const Locale('ml'));
-            else if (savedLang == 'Hindi') localeProvider.setLocale(const Locale('hi'));
+            if (savedLang == 'Malayalam') {
+              localeProvider.setLocale(const Locale('ml'));
+            } else if (savedLang == 'Hindi') localeProvider.setLocale(const Locale('hi'));
             else localeProvider.setLocale(const Locale('en'));
 
           } catch (e) { print("Preferences error: $e"); }
@@ -172,7 +173,7 @@ class _LoginPageState extends State<LoginPage> {
                             Text(
                               translations.signInToContinue,
                               textAlign: TextAlign.center,
-                              style: TextStyle(color: Colors.grey),
+                              style: const TextStyle(color: Colors.grey),
                             ),
                             const SizedBox(height: 32),
                             
